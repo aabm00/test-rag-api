@@ -133,9 +133,8 @@ async def query_documents(query: Query, db: Session = Depends(get_db)):
         # Generar embedding
         async with httpx.AsyncClient(timeout=120.0) as client:
             response = await client.post(
-                f"{OLLAMA_HOST}/api/embed",
-                json={"model": OLLAMA_MODEL, "input": query.question},
-                timeout=30
+                f"{OLLAMA_HOST}/api/embeddings",
+                json={"model": OLLAMA_MODEL, "prompt": query.question},
             )
             result = response.json()
             query_embedding = result["embeddings"][0] if "embeddings" in result else result["embedding"]
@@ -149,18 +148,28 @@ async def query_documents(query: Query, db: Session = Depends(get_db)):
             limit=3
         ).points
         
-        if not search_results:
-            answer = "No hay documentos en la base de datos."
-            sources = []
-        else:
-            context = "\n".join([point.payload["text"] for point in search_results])
-            prompt = f"Contexto:\n{context}\n\nPregunta: {query.question}\n\nRespuesta breve y directa:"
+        # MEJORA: Si no hay documentos relevantes, responder directamente
+        if not search_results or (search_results and search_results[0].score < 0.5):
+            # Respuesta directa sin contexto
+            prompt = f"Pregunta: {query.question}\n\nRespuesta breve:"
             
-            async with httpx.AsyncClient() as client:
+            async with httpx.AsyncClient(timeout=120.0) as client:
                 response = await client.post(
                     f"{OLLAMA_HOST}/api/generate",
                     json={"model": OLLAMA_MODEL, "prompt": prompt, "stream": False},
-                    timeout=60
+                )
+                answer = response.json()["response"]
+            
+            sources = []
+        else:
+            # RAG con contexto
+            context = "\n".join([point.payload["text"] for point in search_results])
+            prompt = f"Contexto:\n{context}\n\nPregunta: {query.question}\n\nRespuesta breve basada en el contexto:"
+            
+            async with httpx.AsyncClient(timeout=120.0) as client:
+                response = await client.post(
+                    f"{OLLAMA_HOST}/api/generate",
+                    json={"model": OLLAMA_MODEL, "prompt": prompt, "stream": False},
                 )
                 answer = response.json()["response"]
             
@@ -187,7 +196,7 @@ async def query_documents(query: Query, db: Session = Depends(get_db)):
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
-
+        
 @app.get("/history")
 def get_history(limit: int = 10, db: Session = Depends(get_db)):
     """Obtener historial de queries"""

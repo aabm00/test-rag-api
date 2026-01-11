@@ -1,0 +1,68 @@
+services:
+  # API FastAPI
+  api:
+    build: .
+    container_name: test-rag-api
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
+      - POSTGRES_USER=dev
+      - POSTGRES_PASSWORD=dev123
+      - POSTGRES_DB=test_rag
+      - QDRANT_HOST=qdrant
+      - QDRANT_PORT=6333
+      - OLLAMA_HOST=http://host.docker.internal:11434
+      - OLLAMA_MODEL=qwen2.5:7b
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - rag-network
+
+  # PostgreSQL
+  postgres:
+    image: postgres:16-alpine
+    container_name: test-rag-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: dev
+      POSTGRES_PASSWORD: dev123
+      POSTGRES_DB: test_rag
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dev"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - rag-network
+
+  # Qdrant
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: test-rag-qdrant
+    restart: unless-stopped
+    ports:
+      - "6335:6333"
+    volumes:
+      - qdrant-data:/qdrant/storage
+    networks:
+      - rag-network
+
+volumes:
+  postgres-data:
+  qdrant-data:
+
+networks:
+  rag-network:
+    driver: bridge

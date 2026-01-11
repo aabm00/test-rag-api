@@ -1,0 +1,14 @@
+touch .dockerignore
+```
+
+Contenido:
+```
+.venv
+__pycache__
+*.pyc
+.git
+.gitignore
+README.md
+.env.example
+tests/
+data/
