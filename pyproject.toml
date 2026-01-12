@@ -1,7 +1,7 @@
 [project]
 name = "test-rag-api"
-version = "0.1.0"
-description = "Add your description here"
+version = "0.2.0"
+description = "RAG API with OpenAI-compatible interface"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -14,4 +14,12 @@ dependencies = [
     "qdrant-client>=1.16.2",
     "sqlalchemy>=2.0.45",
     "uvicorn[standard]>=0.40.0",
+    "openai>=1.58.1",  # OpenAI SDK (compatible con Ollama)
+]
+
+[tool.uv]
+dev-dependencies = [
+    "pytest>=8.3.4",
+    "pytest-asyncio>=0.25.2",
+    "httpx>=0.28.1",
 ]

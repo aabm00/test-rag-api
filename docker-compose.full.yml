@@ -7,22 +7,39 @@ services:
     ports:
       - "8000:8000"
     environment:
+      # Postgres
       - POSTGRES_HOST=postgres
       - POSTGRES_PORT=5432
-      - POSTGRES_USER=dev
-      - POSTGRES_PASSWORD=dev123
-      - POSTGRES_DB=test_rag
+      - POSTGRES_USER=${POSTGRES_USER:-dev}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-dev123}
+      - POSTGRES_DB=${POSTGRES_DB:-test_rag}
+      
+      # Qdrant
       - QDRANT_HOST=qdrant
       - QDRANT_PORT=6333
-      - OLLAMA_HOST=http://host.docker.internal:11434
-      - OLLAMA_MODEL=qwen2.5:7b
+      
+      # OpenAI-compatible API
+      - API_PROVIDER=${API_PROVIDER:-ollama}
+      - API_BASE_URL=${API_BASE_URL:-http://host.docker.internal:11434/v1}
+      - API_KEY=${API_KEY:-not-needed}
+      - CHAT_MODEL=${CHAT_MODEL:-qwen2.5:7b}
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-qwen2.5:7b}
+      - VECTOR_SIZE=${VECTOR_SIZE:-3584}
+      
+      # RAG Configuration (AÑADIDAS)
+      - RAG_TOP_K=${RAG_TOP_K:-3}
+      - RAG_RELEVANCE_THRESHOLD=${RAG_RELEVANCE_THRESHOLD:-0.3}
+      - QDRANT_COLLECTION=${QDRANT_COLLECTION:-test_docs}
+    
     depends_on:
       postgres:
         condition: service_healthy
       qdrant:
         condition: service_started
+    
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    
     networks:
       - rag-network
 
