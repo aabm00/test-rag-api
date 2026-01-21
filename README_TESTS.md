@@ -2,7 +2,7 @@
 
 ## Running Tests
 
-### Run all tests
+### Run all tests (35 tests)
 ```bash
 uv run pytest
 ```
@@ -15,11 +15,13 @@ uv run pytest --cov=app --cov-report=html
 ### Run specific test file
 ```bash
 uv run pytest tests/test_auth.py
+uv run pytest tests/test_pdf_upload.py
 ```
 
 ### Run specific test
 ```bash
 uv run pytest tests/test_auth.py::TestAuthEndpoints::test_register_success
+uv run pytest tests/test_pdf_upload.py::TestPDFUpload::test_upload_pdf_success
 ```
 
 ### Run tests in parallel (faster)
@@ -41,7 +43,8 @@ open htmlcov/index.html
 tests/
 ├── conftest.py          # Fixtures and test configuration
 ├── test_auth.py         # Authentication tests
-├── test_documents.py    # Document endpoint tests
+├── test_documents.py    # Document endpoint tests (text)
+├── test_pdf_upload.py   # PDF upload tests
 ├── test_query.py        # Query/RAG tests
 └── test_health.py       # Health check tests
 ```
@@ -65,9 +68,15 @@ tests/
 - ✅ Token validation
 
 ### Documents (test_documents.py)
-- ✅ Add document (success, no auth, validation)
+- ✅ Add text document (success, no auth, validation)
 - ✅ List documents
 - ✅ Delete document (success, not found, no auth)
+
+### PDF Upload (test_pdf_upload.py)
+- ✅ Upload PDF (success, no auth)
+- ✅ PDF validation (non-PDF files rejected)
+- ✅ Empty PDF handling
+- ✅ List documents includes PDFs
 
 ### Queries (test_query.py)
 - ✅ Query with RAG (success, no auth, validation)

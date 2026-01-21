@@ -21,8 +21,17 @@ uv sync
 cp .env.template .env
 # Edit .env: POSTGRES_HOST=localhost, QDRANT_HOST=localhost
 
-# Run the API
+# IMPORTANT: Configure Ollama URL for local execution
+# Edit .env and set:
+# API_BASE_URL=http://localhost:11434/v1
+
+# Run the API (before run the containers dev-postgres & dev-qdrant)
 uv run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+```
+
+**⚠️ Important:** When running **locally**, set in `.env`:
+```bash
+API_BASE_URL=http://localhost:11434/v1
 ```
 
 **Access:** http://localhost:8000  
@@ -36,6 +45,10 @@ uv run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 # Navigate to backend directory
 cd /mnt/c/dev/workspace/ia/test-rag-api
 
+# IMPORTANT: Configure Ollama URL for Docker execution
+# Edit .env and set:
+# API_BASE_URL=http://host.docker.internal:11434/v1
+
 # if we have made changes in the code to create a new image of Dockerfile
 docker compose -f docker-compose.full.yml up -d --build
 # Start all services (API + PostgreSQL + Qdrant)
@@ -46,6 +59,11 @@ docker compose -f docker-compose.full.yml logs -f api
 
 # Stop services
 docker compose -f docker-compose.full.yml down
+```
+
+**⚠️ Important:** When running in **Docker**, set in `.env`:
+```bash
+API_BASE_URL=http://host.docker.internal:11434/v1
 ```
 
 **Access:** http://localhost:8000  
@@ -89,7 +107,8 @@ uv run pytest tests/test_auth.py -v
   - [Frontend](#3-frontend)
 - [API Endpoints](#📡-api-endpoints)
   - [Salud del sistema](#salud-del-sistema)
-  - [Agregar documento](#agregar-documento)
+  - [Agregar documento (texto)](#agregar-documento-texto)
+  - [Subir documento PDF](#subir-documento-pdf)
   - [Hacer pregunta (RAG)](#hacer-pregunta-rag)
   - [Historial de queries](#historial-de-queries)
   - [Detalle de query específica](#detalle-de-query-específica)
@@ -195,7 +214,7 @@ uv sync
 cp .env.example .env
 # Editar .env con tus configuraciones
 
-# Ejecutar servidor de desarrollo
+# Ejecutar servidor de desarrollo (Before start the container dev-postgres & dev-qdrant)
 uv run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
@@ -212,7 +231,10 @@ uv run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 cd /mnt/c/dev/workspace/ia/test-rag-api
 
 # Levantar stack completo (API + PostgreSQL + Qdrant)
+# without changes
 docker compose -f docker-compose.full.yml up -d
+# with changes. built the Dockerfile image
+docker compose -f docker-compose.full.yml up -d --build
 
 # Ver logs en tiempo real
 docker compose -f docker-compose.full.yml logs -f
@@ -277,11 +299,12 @@ GET /health
 
 ---
 
-### Agregar documento
+### Agregar documento (texto)
 
 ```bash
 POST /documents
 Content-Type: application/json
+Authorization: Bearer <token>
 
 {
   "text": "FastAPI es un framework moderno de Python para construir APIs."
@@ -291,10 +314,12 @@ Content-Type: application/json
 **Respuesta:**
 ```json
 {
-  "status": "ok",
-  "id": 76473992,
+  "id": 1,
+  "user_id": 1,
+  "qdrant_id": 76473992,
   "text": "FastAPI es un framework moderno de Python para construir APIs.",
-  "embedding_size": 3584
+  "filename": null,
+  "created_at": "2024-01-15T10:30:00"
 }
 ```
 
@@ -302,8 +327,48 @@ Content-Type: application/json
 ```bash
 curl -X POST http://localhost:8000/documents \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <your_token>" \
   -d '{"text": "FastAPI es un framework moderno de Python."}'
 ```
+
+[⬆️ Volver al inicio](#📑-tabla-de-contenidos)
+
+---
+
+### Subir documento PDF
+
+```bash
+POST /documents/upload
+Content-Type: multipart/form-data
+Authorization: Bearer <token>
+```
+
+**Respuesta:**
+```json
+{
+  "id": 2,
+  "user_id": 1,
+  "qdrant_id": 789012,
+  "text": "Extracted text from PDF document...",
+  "filename": "document.pdf",
+  "created_at": "2024-01-15T10:35:00"
+}
+```
+
+**Ejemplo curl:**
+```bash
+curl -X POST http://localhost:8000/documents/upload \
+  -H "Authorization: Bearer <your_token>" \
+  -F "file=@/path/to/document.pdf"
+```
+
+**Características:**
+- ✅ Solo archivos PDF (.pdf)
+- ✅ Extracción automática de texto (usando pypdf)
+- ✅ Genera embeddings del contenido
+- ✅ Almacena texto completo en PostgreSQL
+- ✅ Almacena embeddings en Qdrant
+- ✅ Guarda nombre del archivo original
 
 [⬆️ Volver al inicio](#📑-tabla-de-contenidos)
 

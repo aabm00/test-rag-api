@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, Depends, status
+from fastapi import FastAPI, HTTPException, Depends, status, UploadFile, File
 from fastapi.security import OAuth2PasswordRequestForm
 from openai import AsyncOpenAI
 from qdrant_client import QdrantClient
@@ -8,6 +8,9 @@ import os
 from dotenv import load_dotenv
 import logging
 from typing import List
+from pypdf import PdfReader
+import io
+import time
 
 from app.database import get_db, engine
 from app.models import Base, User, QueryHistory, Document
@@ -67,7 +70,7 @@ EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "qwen2.5:7b")
 VECTOR_SIZE = int(os.getenv("VECTOR_SIZE", "3584"))
 COLLECTION_NAME = os.getenv("QDRANT_COLLECTION", "test_docs")
 RAG_TOP_K = int(os.getenv("RAG_TOP_K", "3"))
-RAG_RELEVANCE_THRESHOLD = float(os.getenv("RAG_RELEVANCE_THRESHOLD", "0.3"))
+RAG_RELEVANCE_THRESHOLD = float(os.getenv("RAG_RELEVANCE_THRESHOLD", "0.2"))
 
 # === Clientes ===
 
@@ -263,9 +266,9 @@ async def add_document(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
 ):
-    """Añadir documento (requiere autenticación)"""
+    """Añadir documento de texto (requiere autenticación)"""
     try:
-        logger.info(f"📄 Usuario {current_user.username} añadiendo documento")
+        logger.info(f"📄 Usuario {current_user.username} añadiendo documento de texto")
         
         # Generar embedding
         embedding = await get_embedding(doc.text)
@@ -282,7 +285,8 @@ async def add_document(
                 payload={
                     "text": doc.text,
                     "user_id": current_user.id,
-                    "username": current_user.username
+                    "username": current_user.username,
+                    "filename": None
                 }
             )]
         )
@@ -291,7 +295,8 @@ async def add_document(
         new_doc = Document(
             user_id=current_user.id,
             qdrant_id=qdrant_id,
-            text=doc.text
+            text=doc.text,
+            filename=None
         )
         db.add(new_doc)
         db.commit()
@@ -305,6 +310,86 @@ async def add_document(
         logger.error(f"❌ Error: {e}")
         db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/documents/upload", response_model=DocumentResponse, status_code=status.HTTP_201_CREATED)
+async def upload_pdf_document(
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    """Subir documento PDF y generar embedding (requiere autenticación)"""
+    logger.info(f"📄 Usuario {current_user.username} subiendo PDF: {file.filename}")
+    
+    # Validar que sea PDF
+    if not file.filename.lower().endswith('.pdf'):
+        raise HTTPException(
+            status_code=400,
+            detail="Solo se permiten archivos PDF"
+        )
+    
+    try:
+        # Leer contenido del archivo
+        pdf_content = await file.read()
+        pdf_file = io.BytesIO(pdf_content)
+        
+        # Extraer texto del PDF
+        pdf_reader = PdfReader(pdf_file)
+        text_content = ""
+        
+        for page_num, page in enumerate(pdf_reader.pages, 1):
+            page_text = page.extract_text()
+            text_content += page_text + "\n"
+        
+        if not text_content.strip():
+            raise HTTPException(
+                status_code=400,
+                detail="No se pudo extraer texto del PDF"
+            )
+        
+        logger.info(f"📖 Extraídas {len(pdf_reader.pages)} páginas, {len(text_content)} caracteres")
+        
+        # Generar embedding del texto extraído (limitar a primeros 10k caracteres)
+        text_for_embedding = text_content[:10000]
+        embedding = await get_embedding(text_for_embedding)
+        
+        # Guardar en Qdrant
+        qdrant_id = int(time.time() * 1000000)
+        qdrant.upsert(
+            collection_name=COLLECTION_NAME,
+            points=[PointStruct(
+                id=qdrant_id,
+                vector=embedding,
+                payload={
+                    "text": text_content,
+                    "user_id": current_user.id,
+                    "username": current_user.username,
+                    "filename": file.filename
+                }
+            )]
+        )
+        
+        # Guardar en PostgreSQL
+        new_doc = Document(
+            user_id=current_user.id,
+            qdrant_id=qdrant_id,
+            text=text_content,
+            filename=file.filename
+        )
+        db.add(new_doc)
+        db.commit()
+        db.refresh(new_doc)
+        
+        logger.info(f"✅ PDF guardado: ID {new_doc.id}, {len(pdf_reader.pages)} páginas (Qdrant: {qdrant_id})")
+        
+        return new_doc
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"❌ Error procesando PDF: {e}")
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Error procesando PDF: {str(e)}")
 
 
 @app.get("/documents", response_model=List[DocumentResponse])
@@ -383,11 +468,16 @@ async def query_documents(
         
         logger.info(f"🔍 Encontrados {len(search_results)} documentos del usuario")
         
+        # Log scores for debugging
+        if len(search_results) > 0:
+            for i, result in enumerate(search_results):
+                logger.info(f"  Doc {i+1}: score={result.score:.4f}, text='{result.payload['text'][:100]}...'")
+        
         # Decidir si usar RAG
         use_rag = len(search_results) > 0 and search_results[0].score >= RAG_RELEVANCE_THRESHOLD
         
         if not use_rag:
-            logger.info("⚠️  Sin documentos relevantes")
+            logger.info(f"⚠️  Sin documentos relevantes (threshold={RAG_RELEVANCE_THRESHOLD})")
             messages = [
                 {"role": "system", "content": "Eres un asistente útil."},
                 {"role": "user", "content": query.question}
