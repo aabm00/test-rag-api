@@ -14,6 +14,12 @@ import time
 
 from app.database import get_db, engine
 from app.models import Base, User, QueryHistory, Document
+from app.cache import (
+    get_cached_response,
+    set_cached_response,
+    invalidate_user_cache,
+    get_cache_stats
+)
 from app.auth import (
     get_password_hash,
     authenticate_user,
@@ -304,6 +310,9 @@ async def add_document(
         
         logger.info(f"✅ Documento guardado: ID {new_doc.id} (Qdrant: {qdrant_id})")
         
+        # Invalidate user's cache (new document may change RAG results)
+        invalidate_user_cache(current_user.id)
+        
         return new_doc
         
     except Exception as e:
@@ -382,6 +391,9 @@ async def upload_pdf_document(
         
         logger.info(f"✅ PDF guardado: ID {new_doc.id}, {len(pdf_reader.pages)} páginas (Qdrant: {qdrant_id})")
         
+        # Invalidate user's cache (new document may change RAG results)
+        invalidate_user_cache(current_user.id)
+        
         return new_doc
         
     except HTTPException:
@@ -447,9 +459,16 @@ async def query_documents(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
 ):
-    """Realizar query RAG (solo documentos del usuario)"""
+    """Realizar query RAG (solo documentos del usuario) con cache"""
     try:
         logger.info(f"❓ Query de {current_user.username}: '{query.question}'")
+        
+        # Check cache first
+        cached = get_cached_response(current_user.id, query.question)
+        if cached:
+            logger.info("⚡ Respuesta desde cache")
+            # Return cached response (already includes all fields)
+            return QueryResponse(**cached)
         
         # Generar embedding
         query_embedding = await get_embedding(query.question)
@@ -518,6 +537,18 @@ async def query_documents(
         db.refresh(query_record)
         
         logger.info(f"💾 Query guardada: ID {query_record.id}")
+        
+        # Cache the response
+        cache_data = {
+            "id": query_record.id,
+            "user_id": query_record.user_id,
+            "question": query_record.question,
+            "answer": query_record.answer,
+            "sources": query_record.sources,
+            "model_used": query_record.model_used,
+            "created_at": query_record.created_at.isoformat()
+        }
+        set_cached_response(current_user.id, query.question, cache_data)
         
         return query_record
         
@@ -635,11 +666,30 @@ async def clear_user_documents(
 @app.get("/debug/config")
 async def debug_config():
     """Ver configuración (público)"""
+    cache_stats = get_cache_stats()
     return {
         "provider": API_PROVIDER,
         "chat_model": CHAT_MODEL,
         "embedding_model": EMBEDDING_MODEL,
         "vector_size": VECTOR_SIZE,
         "rag_top_k": RAG_TOP_K,
-        "rag_threshold": RAG_RELEVANCE_THRESHOLD
+        "rag_threshold": RAG_RELEVANCE_THRESHOLD,
+        "cache_enabled": cache_stats["status"] == "connected"
+    }
+
+
+@app.get("/cache/stats")
+def cache_statistics(current_user: User = Depends(get_current_active_user)):
+    """Obtener estadísticas del cache Redis"""
+    return get_cache_stats()
+
+
+@app.delete("/cache/clear")
+def clear_my_cache(current_user: User = Depends(get_current_active_user)):
+    """Limpiar cache del usuario actual"""
+    deleted = invalidate_user_cache(current_user.id)
+    return {
+        "status": "ok",
+        "user_id": current_user.id,
+        "entries_deleted": deleted
     }

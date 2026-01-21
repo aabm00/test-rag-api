@@ -2,7 +2,7 @@
 
 ## Running Tests
 
-### Run all tests (35 tests)
+### Run all tests (41 tests)
 ```bash
 uv run pytest
 ```
@@ -77,6 +77,14 @@ tests/
 - ✅ PDF validation (non-PDF files rejected)
 - ✅ Empty PDF handling
 - ✅ List documents includes PDFs
+
+### Cache (test_cache.py)
+- ✅ Cache statistics endpoint
+- ✅ Clear user cache
+- ✅ Query caching (cache miss then hit)
+- ✅ Cache invalidation on document add
+- ✅ Cache invalidation on PDF upload
+- ✅ Authentication required for cache endpoints
 
 ### Queries (test_query.py)
 - ✅ Query with RAG (success, no auth, validation)

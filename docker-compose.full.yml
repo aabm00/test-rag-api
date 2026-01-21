@@ -35,12 +35,20 @@ services:
       - SECRET_KEY=${SECRET_KEY}
       - ACCESS_TOKEN_EXPIRE_MINUTES=${ACCESS_TOKEN_EXPIRE_MINUTES:-30}
       - REFRESH_TOKEN_EXPIRE_DAYS=${REFRESH_TOKEN_EXPIRE_DAYS:-7}
+      
+      # Redis Cache
+      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_DB=${REDIS_DB:-0}
+      - CACHE_TTL=${CACHE_TTL:-3600}
     
     depends_on:
       postgres:
         condition: service_healthy
       qdrant:
         condition: service_started
+      redis:
+        condition: service_healthy
     
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -81,9 +89,27 @@ services:
     networks:
       - rag-network
 
+  # Redis
+  redis:
+    image: redis:7-alpine
+    container_name: test-rag-redis
+    restart: unless-stopped
+    ports:
+      - "6380:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - rag-network
+
 volumes:
   postgres-data:
   qdrant-data:
+  redis-data:
 
 networks:
   rag-network:

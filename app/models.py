@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Text, DateTime, JSON, ForeignKey, Boolean
+from sqlalchemy import Column, Integer, BigInteger, String, Text, DateTime, JSON, ForeignKey, Boolean
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import relationship
 from datetime import datetime
@@ -52,7 +52,7 @@ class Document(Base):
     
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
-    qdrant_id = Column(Integer, nullable=False)  # ID en Qdrant
+    qdrant_id = Column(BigInteger, nullable=False)  # ID en Qdrant (BigInteger for timestamps)
     text = Column(Text, nullable=False)
     filename = Column(String(255), nullable=True)  # Para PDFs futuros
     created_at = Column(DateTime, default=datetime.utcnow)

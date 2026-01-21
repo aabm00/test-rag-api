@@ -1,6 +1,6 @@
 # 🤖 Test RAG API
 
-Sistema de **Retrieval-Augmented Generation (RAG)** completo construido con FastAPI, PostgreSQL, Qdrant y Ollama.
+Sistema de **Retrieval-Augmented Generation (RAG)** completo construido con FastAPI, PostgreSQL, Qdrant, Redis y Ollama.
 
 ---
 
@@ -8,7 +8,7 @@ Sistema de **Retrieval-Augmented Generation (RAG)** completo construido con Fast
 
 ### Option 1: Run Backend Locally (Using Docker Databases)
 
-**Prerequisites:** Docker running with `dev-postgres` and `dev-qdrant` containers, Ollama installed on host.
+**Prerequisites:** Docker running with `dev-postgres`, `dev-qdrant` (and optionally `dev-redis`) containers, Ollama installed on host.
 
 ```bash
 # Navigate to backend directory
@@ -112,6 +112,7 @@ uv run pytest tests/test_auth.py -v
   - [Hacer pregunta (RAG)](#hacer-pregunta-rag)
   - [Historial de queries](#historial-de-queries)
   - [Detalle de query específica](#detalle-de-query-específica)
+  - [Cache Redis](#cache-redis)
 - [Base de Datos](#🗄️-base-de-datos)
 - [Docker](#🐳-docker)
 - [Workflow RAG](#🎯-workflow-rag)
@@ -166,8 +167,9 @@ uv run pytest tests/test_auth.py -v
 
 ### Backend (test-rag-api)
 - **FastAPI** - Framework web moderno para Python
-- **PostgreSQL** - Base de datos relacional (historial de queries)
+- **PostgreSQL** - Base de datos relacional (historial de queries, usuarios)
 - **Qdrant** - Base de datos vectorial (embeddings)
+- **Redis** - Cache de queries RAG para respuestas instantáneas
 - **Ollama** - Ejecución local de LLMs con GPU
 - **SQLAlchemy** - ORM para PostgreSQL
 - **UV** - Gestor de paquetes Python (10-100x más rápido que pip)
@@ -463,7 +465,66 @@ GET /history/{query_id}
 
 **Ejemplo curl:**
 ```bash
-curl http://localhost:8000/history/1
+curl http://localhost:8000/history/1 \
+  -H "Authorization: Bearer <your_token>"
+```
+
+[⬆️ Volver al inicio](#📑-tabla-de-contenidos)
+
+---
+
+### Cache Redis
+
+**GET /cache/stats** - Estadísticas del cache
+
+```bash
+GET /cache/stats
+Authorization: Bearer <token>
+```
+
+**Respuesta:**
+```json
+{
+  "status": "connected",
+  "keyspace_hits": 156,
+  "keyspace_misses": 42,
+  "connected_clients": 2,
+  "used_memory_human": "1.2M"
+}
+```
+
+**DELETE /cache/clear** - Limpiar cache del usuario actual
+
+```bash
+DELETE /cache/clear
+Authorization: Bearer <token>
+```
+
+**Respuesta:**
+```json
+{
+  "status": "ok",
+  "user_id": 1,
+  "entries_deleted": 5
+}
+```
+
+**Características del Cache:**
+- ⚡ **Respuestas instantáneas** para queries repetidas
+- 🎯 **Por usuario**: Cada usuario tiene su propio cache
+- ⏱️ **TTL configurable**: Por defecto 1 hora (3600s)
+- 🔄 **Invalidación automática**: Se limpia al agregar nuevos documentos
+- 📊 **Estadísticas en tiempo real**: Hits, misses, memoria usada
+
+**Ejemplo curl:**
+```bash
+# Ver estadísticas
+curl http://localhost:8000/cache/stats \
+  -H "Authorization: Bearer <your_token>"
+
+# Limpiar mi cache
+curl -X DELETE http://localhost:8000/cache/clear \
+  -H "Authorization: Bearer <your_token>"
 ```
 
 [⬆️ Volver al inicio](#📑-tabla-de-contenidos)
@@ -689,9 +750,29 @@ POSTGRES_DB=test_rag
 QDRANT_HOST=localhost
 QDRANT_PORT=6333
 
-# Ollama
-OLLAMA_HOST=http://localhost:11434
-OLLAMA_MODEL=qwen2.5:7b
+# Redis Cache (opcional)
+REDIS_HOST=localhost
+REDIS_PORT=6379
+REDIS_DB=0
+CACHE_TTL=3600
+
+# OpenAI-compatible API
+API_PROVIDER=ollama
+API_BASE_URL=http://localhost:11434/v1
+API_KEY=not-needed
+CHAT_MODEL=qwen2.5:7b
+EMBEDDING_MODEL=qwen2.5:7b
+VECTOR_SIZE=3584
+
+# JWT Auth
+SECRET_KEY=your-secret-key-here-change-in-production
+ACCESS_TOKEN_EXPIRE_MINUTES=30
+REFRESH_TOKEN_EXPIRE_DAYS=7
+
+# RAG Configuration
+RAG_TOP_K=3
+RAG_RELEVANCE_THRESHOLD=0.2
+QDRANT_COLLECTION=test_docs
 ```
 
 ### Archivo `.env.docker` (contenedores)
