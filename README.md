@@ -1,6 +1,6 @@
 # 🤖 Test RAG API
 
-Sistema de **Retrieval-Augmented Generation (RAG)** completo construido con FastAPI, PostgreSQL, Qdrant, Redis y Ollama.
+Sistema de **Retrieval-Augmented Generation (RAG)** completo construido con FastAPI, PostgreSQL, Qdrant, Redis y Ollama con autenticación JWT y rate limiting.
 
 ---
 
@@ -113,6 +113,7 @@ uv run pytest tests/test_auth.py -v
   - [Historial de queries](#historial-de-queries)
   - [Detalle de query específica](#detalle-de-query-específica)
   - [Cache Redis](#cache-redis)
+  - [Rate Limiting](#rate-limiting)
 - [Base de Datos](#🗄️-base-de-datos)
 - [Docker](#🐳-docker)
 - [Workflow RAG](#🎯-workflow-rag)
@@ -170,6 +171,7 @@ uv run pytest tests/test_auth.py -v
 - **PostgreSQL** - Base de datos relacional (historial de queries, usuarios)
 - **Qdrant** - Base de datos vectorial (embeddings)
 - **Redis** - Cache de queries RAG para respuestas instantáneas
+- **SlowAPI** - Rate limiting por IP/endpoint
 - **Ollama** - Ejecución local de LLMs con GPU
 - **SQLAlchemy** - ORM para PostgreSQL
 - **UV** - Gestor de paquetes Python (10-100x más rápido que pip)
@@ -525,6 +527,64 @@ curl http://localhost:8000/cache/stats \
 # Limpiar mi cache
 curl -X DELETE http://localhost:8000/cache/clear \
   -H "Authorization: Bearer <your_token>"
+```
+
+[⬆️ Volver al inicio](#📑-tabla-de-contenidos)
+
+---
+
+### Rate Limiting
+
+All endpoints are protected with rate limiting to prevent abuse and ensure fair usage.
+
+**Rate Limits by Endpoint:**
+
+| Endpoint | Limit | Reason |
+|----------|-------|--------|
+| `POST /query` | 20 req/min | Most expensive (LLM + embeddings) |
+| `POST /auth/login` | 20 req/min | Prevent brute force attacks |
+| `POST /documents` | 50 req/min | Moderate cost (embeddings only) |
+| `POST /documents/upload` | 50 req/min | PDF processing |
+| `DELETE /documents/{id}` | 50 req/min | Write operations |
+| `POST /auth/register` | 10 req/min | Prevent spam accounts |
+| `DELETE /cache/clear` | 10 req/min | Destructive operation |
+| `DELETE /debug/documents` | 10 req/min | Destructive operation |
+| All other endpoints | 100 req/min | General protection |
+
+**Response Headers:**
+```
+X-RateLimit-Limit: 20
+X-RateLimit-Remaining: 19
+X-RateLimit-Reset: 1737483600
+```
+
+**Rate Limit Exceeded (429):**
+```json
+{
+  "error": "Rate limit exceeded: 20 per 1 minute"
+}
+```
+
+**Best Practices:**
+- ✅ Implement exponential backoff on 429 responses
+- ✅ Cache query results on frontend
+- ✅ Monitor `X-RateLimit-Remaining` header
+- ❌ Don't retry immediately after 429
+- ❌ Don't make unnecessary requests
+
+**Testing Rate Limits:**
+```bash
+# Check current limits
+curl http://localhost:8000/ -I | grep X-RateLimit
+
+# Test query limit (20/min)
+for i in {1..21}; do
+  curl -X POST http://localhost:8000/query \
+    -H "Authorization: Bearer $TOKEN" \
+    -H "Content-Type: application/json" \
+    -d '{"question": "test"}' \
+    -w "\nStatus: %{http_code}\n"
+done
 ```
 
 [⬆️ Volver al inicio](#📑-tabla-de-contenidos)

@@ -2,7 +2,7 @@
 
 ## Running Tests
 
-### Run all tests (41 tests)
+### Run all tests (53 tests)
 ```bash
 uv run pytest
 ```
@@ -85,6 +85,17 @@ tests/
 - ✅ Cache invalidation on document add
 - ✅ Cache invalidation on PDF upload
 - ✅ Authentication required for cache endpoints
+
+### Rate Limiting (test_rate_limiting.py)
+- ✅ Query endpoint rate limit (20/min)
+- ✅ Register endpoint rate limit (10/min)
+- ✅ Login endpoint rate limit (20/min)
+- ✅ Document add rate limit (50/min)
+- ✅ General endpoints rate limit (100/min)
+- ✅ Rate limit response headers
+- ✅ Independent limits per endpoint
+- ✅ Normal usage not rate limited
+- ✅ Burst requests within limit
 
 ### Queries (test_query.py)
 - ✅ Query with RAG (success, no auth, validation)

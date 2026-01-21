@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, Depends, status, UploadFile, File
+from fastapi import FastAPI, HTTPException, Depends, status, UploadFile, File, Request
 from fastapi.security import OAuth2PasswordRequestForm
 from openai import AsyncOpenAI
 from qdrant_client import QdrantClient
@@ -11,6 +11,9 @@ from typing import List
 from pypdf import PdfReader
 import io
 import time
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.util import get_remote_address
+from slowapi.errors import RateLimitExceeded
 
 from app.database import get_db, engine
 from app.models import Base, User, QueryHistory, Document
@@ -51,11 +54,18 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# Rate Limiter
+limiter = Limiter(key_func=get_remote_address)
+
 app = FastAPI(
-    title="Test RAG API - With Authentication",
-    description="RAG API with JWT authentication and user management",
-    version="0.3.0"
+    title="Test RAG API - With Authentication & Rate Limiting",
+    description="RAG API with JWT authentication, user management, and rate limiting",
+    version="0.4.0"
 )
+
+# Add rate limiter to app
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # CORS
 app.add_middleware(
@@ -153,18 +163,20 @@ async def startup():
 # === Endpoints Públicos ===
 
 @app.get("/")
-def root():
+@limiter.limit("100/minute")
+def root(request: Request):
     """Info del API"""
     return {
-        "message": "Test RAG API with Authentication",
-        "version": "0.3.0",
-        "features": ["JWT Auth", "RAG", "Multi-user"],
+        "message": "Test RAG API with Authentication & Rate Limiting",
+        "version": "0.4.0",
+        "features": ["JWT Auth", "RAG", "Multi-user", "Rate Limiting", "Redis Cache"],
         "docs": "/docs"
     }
 
 
 @app.get("/health")
-async def health(db: Session = Depends(get_db)):
+@limiter.limit("100/minute")
+async def health(request: Request, db: Session = Depends(get_db)):
     """Health check"""
     health_status = {
         "api": "ok",
@@ -197,7 +209,8 @@ async def health(db: Session = Depends(get_db)):
 # === Auth Endpoints ===
 
 @app.post("/auth/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
-def register(user_data: UserRegister, db: Session = Depends(get_db)):
+@limiter.limit("10/minute")
+def register(request: Request, user_data: UserRegister, db: Session = Depends(get_db)):
     """Registrar nuevo usuario"""
     
     # Verificar si el email ya existe
@@ -233,7 +246,8 @@ def register(user_data: UserRegister, db: Session = Depends(get_db)):
 
 
 @app.post("/auth/login", response_model=Token)
-def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+@limiter.limit("20/minute")
+def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
     """Login con email y password"""
     
     # Autenticar usuario (OAuth2PasswordRequestForm usa 'username' pero nosotros usamos email)
@@ -260,14 +274,17 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
 
 
 @app.get("/auth/me", response_model=UserResponse)
-async def get_me(current_user: User = Depends(get_current_active_user)):
+@limiter.limit("100/minute")
+async def get_me(request: Request, current_user: User = Depends(get_current_active_user)):
     """Obtener usuario actual"""
     return current_user
 
 # === Endpoints Protegidos - Documents ===
 
 @app.post("/documents", response_model=DocumentResponse)
+@limiter.limit("50/minute")
 async def add_document(
+    request: Request,
     doc: DocumentCreate,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
@@ -322,7 +339,9 @@ async def add_document(
 
 
 @app.post("/documents/upload", response_model=DocumentResponse, status_code=status.HTTP_201_CREATED)
+@limiter.limit("50/minute")
 async def upload_pdf_document(
+    request: Request,
     file: UploadFile = File(...),
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
@@ -405,7 +424,9 @@ async def upload_pdf_document(
 
 
 @app.get("/documents", response_model=List[DocumentResponse])
+@limiter.limit("100/minute")
 async def list_documents(
+    request: Request,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
     limit: int = 50
@@ -421,7 +442,9 @@ async def list_documents(
 
 
 @app.delete("/documents/{doc_id}")
+@limiter.limit("50/minute")
 async def delete_document(
+    request: Request,
     doc_id: int,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
@@ -454,7 +477,9 @@ async def delete_document(
 # === Endpoints Protegidos - Queries ===
 
 @app.post("/query", response_model=QueryResponse)
+@limiter.limit("20/minute")  # Most expensive endpoint (LLM + embeddings)
 async def query_documents(
+    request: Request,
     query: QueryCreate,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
@@ -559,7 +584,9 @@ async def query_documents(
 
 
 @app.get("/history", response_model=List[QuerySummary])
+@limiter.limit("100/minute")
 async def get_history(
+    request: Request,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
     limit: int = 20
@@ -585,7 +612,9 @@ async def get_history(
 
 
 @app.get("/history/{query_id}", response_model=QueryResponse)
+@limiter.limit("100/minute")
 async def get_query_detail(
+    request: Request,
     query_id: int,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
@@ -603,7 +632,8 @@ async def get_query_detail(
 # === Debug Endpoints (requieren auth) ===
 
 @app.get("/debug/documents")
-async def debug_documents(current_user: User = Depends(get_current_active_user)):
+@limiter.limit("30/minute")
+async def debug_documents(request: Request, current_user: User = Depends(get_current_active_user)):
     """Ver documentos del usuario en Qdrant"""
     try:
         points, _ = qdrant.scroll(
@@ -634,7 +664,9 @@ async def debug_documents(current_user: User = Depends(get_current_active_user))
 
 
 @app.delete("/debug/documents")
+@limiter.limit("10/minute")
 async def clear_user_documents(
+    request: Request,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
 ):
@@ -664,7 +696,8 @@ async def clear_user_documents(
 
 
 @app.get("/debug/config")
-async def debug_config():
+@limiter.limit("30/minute")
+async def debug_config(request: Request):
     """Ver configuración (público)"""
     cache_stats = get_cache_stats()
     return {
@@ -679,13 +712,15 @@ async def debug_config():
 
 
 @app.get("/cache/stats")
-def cache_statistics(current_user: User = Depends(get_current_active_user)):
+@limiter.limit("30/minute")
+def cache_statistics(request: Request, current_user: User = Depends(get_current_active_user)):
     """Obtener estadísticas del cache Redis"""
     return get_cache_stats()
 
 
 @app.delete("/cache/clear")
-def clear_my_cache(current_user: User = Depends(get_current_active_user)):
+@limiter.limit("10/minute")
+def clear_my_cache(request: Request, current_user: User = Depends(get_current_active_user)):
     """Limpiar cache del usuario actual"""
     deleted = invalidate_user_cache(current_user.id)
     return {
