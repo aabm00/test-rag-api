@@ -1,7 +1,7 @@
 [project]
 name = "test-rag-api"
-version = "0.4.0"
-description = "RAG API with JWT auth, Redis cache, and rate limiting"
+version = "0.5.0"
+description = "RAG API with JWT auth, Redis cache, rate limiting, and streaming"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

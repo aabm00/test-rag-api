@@ -1,6 +1,6 @@
 # 🤖 Test RAG API
 
-Sistema de **Retrieval-Augmented Generation (RAG)** completo construido con FastAPI, PostgreSQL, Qdrant, Redis y Ollama con autenticación JWT y rate limiting.
+Sistema de **Retrieval-Augmented Generation (RAG)** completo construido con FastAPI, PostgreSQL, Qdrant, Redis y Ollama con autenticación JWT, rate limiting y streaming responses.
 
 ---
 
@@ -114,6 +114,7 @@ uv run pytest tests/test_auth.py -v
   - [Detalle de query específica](#detalle-de-query-específica)
   - [Cache Redis](#cache-redis)
   - [Rate Limiting](#rate-limiting)
+  - [Streaming Responses](#streaming-responses)
 - [Base de Datos](#🗄️-base-de-datos)
 - [Docker](#🐳-docker)
 - [Workflow RAG](#🎯-workflow-rag)
@@ -586,6 +587,121 @@ for i in {1..21}; do
     -w "\nStatus: %{http_code}\n"
 done
 ```
+
+[⬆️ Volver al inicio](#📑-tabla-de-contenidos)
+
+---
+
+### Streaming Responses
+
+Real-time, token-by-token responses (like ChatGPT) using Server-Sent Events (SSE).
+
+**POST /query/stream** - Stream query response in real-time
+
+```bash
+POST /query/stream
+Authorization: Bearer <token>
+Content-Type: application/json
+```
+
+**Request:**
+```json
+{
+  "question": "What is FastAPI?"
+}
+```
+
+**Response (Server-Sent Events):**
+```
+data: {"type": "status", "message": "Generando embedding..."}
+
+data: {"type": "status", "message": "Buscando documentos relevantes..."}
+
+data: {"type": "status", "message": "Generando respuesta..."}
+
+data: {"type": "token", "content": "FastAPI"}
+
+data: {"type": "token", "content": " is"}
+
+data: {"type": "token", "content": " a"}
+
+data: {"type": "token", "content": " modern"}
+
+...
+
+data: {"type": "sources", "sources": ["Document text..."]}
+
+data: {"type": "done", "id": 123}
+```
+
+**Event Types:**
+
+| Type | Description | Fields |
+|------|-------------|--------|
+| `status` | Status update | `message` |
+| `token` | Answer token | `content` |
+| `answer` | Complete answer (cached) | `content` |
+| `sources` | Source documents | `sources` |
+| `done` | Streaming complete | `id` |
+| `error` | Error occurred | `message` |
+
+**Features:**
+- ⚡ **Real-time streaming** - See responses as they generate
+- 💾 **Cache-aware** - Cached responses sent immediately
+- 🔄 **Same RAG logic** - Uses same document retrieval
+- 📊 **Status updates** - Progress messages during generation
+- ⏱️ **Rate limited** - Same 20/min limit as `/query`
+
+**Frontend Example (Fetch API):**
+```javascript
+const response = await fetch('http://localhost:8000/query/stream', {
+  method: 'POST',
+  headers: {
+    'Content-Type': 'application/json',
+    'Authorization': `Bearer ${token}`
+  },
+  body: JSON.stringify({ question: 'What is Python?' })
+})
+
+const reader = response.body.getReader()
+const decoder = new TextDecoder()
+
+while (true) {
+  const { done, value } = await reader.read()
+  if (done) break
+  
+  const chunk = decoder.decode(value)
+  const lines = chunk.split('\n')
+  
+  for (const line of lines) {
+    if (line.startsWith('data: ')) {
+      const data = JSON.parse(line.substring(6))
+      
+      if (data.type === 'token') {
+        // Append token to UI
+        answerElement.textContent += data.content
+      } else if (data.type === 'done') {
+        // Streaming complete
+        console.log('Done! Query ID:', data.id)
+      }
+    }
+  }
+}
+```
+
+**Comparison:**
+
+| Feature | `/query` (Normal) | `/query/stream` (Streaming) |
+|---------|-------------------|----------------------------|
+| Response Time | Wait for full answer | See tokens immediately |
+| UX | Loading spinner | Progressive display |
+| Cache | Returns immediately | Returns immediately |
+| Rate Limit | 20/min | 20/min |
+| Response Format | JSON | Server-Sent Events |
+| Use Case | Simple requests | Interactive chat |
+
+**Frontend Toggle:**
+The Vue frontend includes a checkbox to enable/disable streaming mode.
 
 [⬆️ Volver al inicio](#📑-tabla-de-contenidos)
 

@@ -1,5 +1,6 @@
 from fastapi import FastAPI, HTTPException, Depends, status, UploadFile, File, Request
 from fastapi.security import OAuth2PasswordRequestForm
+from fastapi.responses import StreamingResponse
 from openai import AsyncOpenAI
 from qdrant_client import QdrantClient
 from qdrant_client.models import Distance, VectorParams, PointStruct
@@ -7,10 +8,11 @@ from sqlalchemy.orm import Session
 import os
 from dotenv import load_dotenv
 import logging
-from typing import List
+from typing import List, AsyncGenerator
 from pypdf import PdfReader
 import io
 import time
+import json
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
@@ -58,9 +60,9 @@ logger = logging.getLogger(__name__)
 limiter = Limiter(key_func=get_remote_address)
 
 app = FastAPI(
-    title="Test RAG API - With Authentication & Rate Limiting",
-    description="RAG API with JWT authentication, user management, and rate limiting",
-    version="0.4.0"
+    title="Test RAG API - With Authentication, Rate Limiting & Streaming",
+    description="RAG API with JWT authentication, user management, rate limiting, and streaming responses",
+    version="0.5.0"
 )
 
 # Add rate limiter to app
@@ -135,6 +137,30 @@ async def generate_chat_completion(
     except Exception as e:
         logger.error(f"❌ Error chat: {e}")
         raise HTTPException(status_code=500, detail=f"Error generating response: {str(e)}")
+
+
+async def generate_chat_completion_stream(
+    messages: List[dict],
+    temperature: float = 0.7,
+    max_tokens: int = 500
+) -> AsyncGenerator[str, None]:
+    """Generar respuesta con LLM en modo streaming"""
+    try:
+        stream = await openai_client.chat.completions.create(
+            model=CHAT_MODEL,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stream=True
+        )
+        
+        async for chunk in stream:
+            if chunk.choices[0].delta.content:
+                yield chunk.choices[0].delta.content
+                
+    except Exception as e:
+        logger.error(f"❌ Error streaming: {e}")
+        yield f"\n\n[Error: {str(e)}]"
 
 # === Eventos ===
 
@@ -581,6 +607,133 @@ async def query_documents(
         logger.error(f"❌ Error: {e}")
         db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/query/stream")
+@limiter.limit("20/minute")
+async def query_documents_stream(
+    request: Request,
+    query: QueryCreate,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    """Realizar query RAG con streaming (respuesta token por token)"""
+    
+    async def event_generator() -> AsyncGenerator[str, None]:
+        """Generate Server-Sent Events"""
+        try:
+            logger.info(f"🌊 Streaming query de {current_user.username}: '{query.question}'")
+            
+            # Check cache first
+            cached = get_cached_response(current_user.id, query.question)
+            if cached:
+                logger.info("⚡ Respuesta desde cache (no streaming)")
+                # Send cached response as single event
+                yield f"data: {json.dumps({'type': 'answer', 'content': cached['answer']})}\n\n"
+                yield f"data: {json.dumps({'type': 'sources', 'sources': cached['sources']})}\n\n"
+                yield f"data: {json.dumps({'type': 'done', 'id': cached['id']})}\n\n"
+                return
+            
+            # Generar embedding
+            yield f"data: {json.dumps({'type': 'status', 'message': 'Generando embedding...'})}\n\n"
+            query_embedding = await get_embedding(query.question)
+            
+            # Buscar en Qdrant
+            yield f"data: {json.dumps({'type': 'status', 'message': 'Buscando documentos relevantes...'})}\n\n"
+            search_results = qdrant.query_points(
+                collection_name=COLLECTION_NAME,
+                query=query_embedding,
+                query_filter={
+                    "must": [
+                        {"key": "user_id", "match": {"value": current_user.id}}
+                    ]
+                },
+                limit=RAG_TOP_K
+            ).points
+            
+            logger.info(f"🔍 Encontrados {len(search_results)} documentos")
+            
+            # Decidir si usar RAG
+            use_rag = len(search_results) > 0 and search_results[0].score >= RAG_RELEVANCE_THRESHOLD
+            
+            if not use_rag:
+                messages = [
+                    {"role": "system", "content": "Eres un asistente útil."},
+                    {"role": "user", "content": query.question}
+                ]
+                sources = []
+            else:
+                context = "\n\n".join([
+                    f"[Doc {i+1}]:\n{point.payload['text']}"
+                    for i, point in enumerate(search_results)
+                ])
+                
+                messages = [
+                    {
+                        "role": "system",
+                        "content": "Responde basándote en el contexto proporcionado."
+                    },
+                    {
+                        "role": "user",
+                        "content": f"Contexto:\n{context}\n\nPregunta: {query.question}"
+                    }
+                ]
+                sources = [point.payload["text"] for point in search_results]
+            
+            # Stream the answer
+            yield f"data: {json.dumps({'type': 'status', 'message': 'Generando respuesta...'})}\n\n"
+            
+            full_answer = ""
+            async for token in generate_chat_completion_stream(messages):
+                full_answer += token
+                yield f"data: {json.dumps({'type': 'token', 'content': token})}\n\n"
+            
+            # Send sources
+            yield f"data: {json.dumps({'type': 'sources', 'sources': sources})}\n\n"
+            
+            # Save to database
+            query_record = QueryHistory(
+                user_id=current_user.id,
+                question=query.question,
+                answer=full_answer,
+                sources=sources,
+                model_used=CHAT_MODEL
+            )
+            db.add(query_record)
+            db.commit()
+            db.refresh(query_record)
+            
+            logger.info(f"💾 Query guardada: ID {query_record.id}")
+            
+            # Cache the response
+            cache_data = {
+                "id": query_record.id,
+                "user_id": query_record.user_id,
+                "question": query_record.question,
+                "answer": query_record.answer,
+                "sources": query_record.sources,
+                "model_used": query_record.model_used,
+                "created_at": query_record.created_at.isoformat()
+            }
+            set_cached_response(current_user.id, query.question, cache_data)
+            
+            # Send completion
+            yield f"data: {json.dumps({'type': 'done', 'id': query_record.id})}\n\n"
+            
+        except Exception as e:
+            logger.error(f"❌ Streaming error: {e}")
+            yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"
+            db.rollback()
+    
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no"  # Disable nginx buffering
+        }
+    )
 
 
 @app.get("/history", response_model=List[QuerySummary])

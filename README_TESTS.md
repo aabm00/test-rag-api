@@ -2,7 +2,7 @@
 
 ## Running Tests
 
-### Run all tests (53 tests)
+### Run all tests (64 tests)
 ```bash
 uv run pytest
 ```
@@ -96,6 +96,16 @@ tests/
 - ✅ Independent limits per endpoint
 - ✅ Normal usage not rate limited
 - ✅ Burst requests within limit
+
+### Streaming (test_streaming.py)
+- ✅ Streaming requires authentication
+- ✅ Basic streaming query
+- ✅ Streaming with documents (RAG)
+- ✅ Streaming empty question handling
+- ✅ Cached responses in streaming
+- ✅ Streaming response headers (SSE)
+- ✅ Streaming vs normal same result
+- ✅ Normal endpoint still works
 
 ### Queries (test_query.py)
 - ✅ Query with RAG (success, no auth, validation)
