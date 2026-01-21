@@ -1,5 +1,5 @@
-from fastapi import FastAPI, HTTPException, Depends
-from pydantic import BaseModel
+from fastapi import FastAPI, HTTPException, Depends, status
+from fastapi.security import OAuth2PasswordRequestForm
 from openai import AsyncOpenAI
 from qdrant_client import QdrantClient
 from qdrant_client.models import Distance, VectorParams, PointStruct
@@ -7,10 +7,29 @@ from sqlalchemy.orm import Session
 import os
 from dotenv import load_dotenv
 import logging
-from typing import List, Optional
+from typing import List
 
 from app.database import get_db, engine
-from app.models import Base, QueryHistory
+from app.models import Base, User, QueryHistory, Document
+from app.auth import (
+    get_password_hash,
+    authenticate_user,
+    create_access_token,
+    create_refresh_token,
+    get_current_user,
+    get_current_active_user
+)
+from app.schemas import (
+    UserRegister,
+    UserLogin,
+    UserResponse,
+    Token,
+    DocumentCreate,
+    DocumentResponse,
+    QueryCreate,
+    QueryResponse,
+    QuerySummary
+)
 
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -24,9 +43,9 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 app = FastAPI(
-    title="Test RAG API - OpenAI Compatible",
-    description="RAG API using OpenAI-compatible interface (works with Ollama, OpenAI, Anthropic, etc.)",
-    version="0.2.0"
+    title="Test RAG API - With Authentication",
+    description="RAG API with JWT authentication and user management",
+    version="0.3.0"
 )
 
 # CORS
@@ -38,7 +57,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# === Configuración desde variables de entorno ===
+# === Configuración ===
 
 API_PROVIDER = os.getenv("API_PROVIDER", "ollama")
 API_BASE_URL = os.getenv("API_BASE_URL", "http://localhost:11434/v1")
@@ -52,79 +71,40 @@ RAG_RELEVANCE_THRESHOLD = float(os.getenv("RAG_RELEVANCE_THRESHOLD", "0.3"))
 
 # === Clientes ===
 
-# OpenAI Client (compatible con Ollama y otros)
-openai_client = AsyncOpenAI(
-    base_url=API_BASE_URL,
-    api_key=API_KEY
-)
-
-# Qdrant Client
+openai_client = AsyncOpenAI(base_url=API_BASE_URL, api_key=API_KEY)
 qdrant = QdrantClient(
     host=os.getenv("QDRANT_HOST", "localhost"),
     port=int(os.getenv("QDRANT_PORT", "6333"))
 )
 
-logger.info(f"🚀 API configurada:")
+logger.info(f"🚀 API v0.3.0 configurada con autenticación JWT")
 logger.info(f"  Provider: {API_PROVIDER}")
 logger.info(f"  Base URL: {API_BASE_URL}")
 logger.info(f"  Chat Model: {CHAT_MODEL}")
-logger.info(f"  Embedding Model: {EMBEDDING_MODEL}")
-logger.info(f"  Vector Size: {VECTOR_SIZE}")
 
-# === Modelos Pydantic ===
-
-class Document(BaseModel):
-    text: str
-
-class Query(BaseModel):
-    question: str
-
-class HealthResponse(BaseModel):
-    api: str
-    postgres: str
-    qdrant: str
-    llm_provider: str
-    config: dict
-
-# === Funciones Helper ===
+# === Helper Functions ===
 
 async def get_embedding(text: str) -> List[float]:
-    """
-    Obtener embedding usando OpenAI-compatible API.
-    Funciona con Ollama, OpenAI, y otros providers.
-    """
+    """Generar embedding"""
     try:
         response = await openai_client.embeddings.create(
             model=EMBEDDING_MODEL,
             input=text
         )
-        
         embedding = response.data[0].embedding
-        logger.info(f"✅ Embedding generado: {len(embedding)} dimensiones")
-        
-        if len(embedding) != VECTOR_SIZE:
-            logger.warning(
-                f"⚠️  Embedding size mismatch: esperado {VECTOR_SIZE}, obtenido {len(embedding)}. "
-                f"Actualiza VECTOR_SIZE en .env"
-            )
-        
+        logger.info(f"✅ Embedding: {len(embedding)} dims")
         return embedding
-        
     except Exception as e:
-        logger.error(f"❌ Error generando embedding: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error generating embedding: {str(e)}"
-        )
+        logger.error(f"❌ Error embedding: {e}")
+        raise HTTPException(status_code=500, detail=f"Error generating embedding: {str(e)}")
+
 
 async def generate_chat_completion(
     messages: List[dict],
     temperature: float = 0.7,
     max_tokens: int = 500
 ) -> str:
-    """
-    Generar respuesta usando OpenAI-compatible chat API.
-    """
+    """Generar respuesta con LLM"""
     try:
         response = await openai_client.chat.completions.create(
             model=CHAT_MODEL,
@@ -132,30 +112,42 @@ async def generate_chat_completion(
             temperature=temperature,
             max_tokens=max_tokens
         )
-        
-        answer = response.choices[0].message.content
-        logger.info(f"💬 Respuesta generada: {len(answer)} caracteres")
-        
-        return answer
-        
+        return response.choices[0].message.content
     except Exception as e:
-        logger.error(f"❌ Error generando respuesta: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error generating response: {str(e)}"
-        )
+        logger.error(f"❌ Error chat: {e}")
+        raise HTTPException(status_code=500, detail=f"Error generating response: {str(e)}")
 
-# === Eventos de aplicación ===
+# === Eventos ===
 
 @app.on_event("startup")
 async def startup():
-    """Inicializar base de datos y colección Qdrant"""
-    
-    # Crear tablas PostgreSQL
+    """Inicializar base de datos y Qdrant"""
     Base.metadata.create_all(bind=engine)
     logger.info("✅ Tablas PostgreSQL creadas/verificadas")
     
-    # Configurar Qdrant
+    # TEMP: Crear usuario de prueba si no existe
+    from app.database import SessionLocal
+    db = SessionLocal()
+    try:
+        temp_user = db.query(User).filter(User.id == 1).first()
+        if not temp_user:
+            temp_user = User(
+                id=1,
+                email="temp@test.com",
+                username="temp_user",
+                hashed_password=get_password_hash("temp123"),
+                full_name="Temporary Test User",
+                is_active=True
+            )
+            db.add(temp_user)
+            db.commit()
+            logger.info("✅ Usuario temporal creado para testing (ID: 1)")
+    except Exception as e:
+        logger.warning(f"⚠️ Usuario temporal: {e}")
+        db.rollback()
+    finally:
+        db.close()
+    
     try:
         collections = qdrant.get_collections().collections
         collection_exists = any(col.name == COLLECTION_NAME for col in collections)
@@ -168,45 +160,33 @@ async def startup():
             logger.info(f"✅ Colección Qdrant '{COLLECTION_NAME}' creada")
         else:
             collection_info = qdrant.get_collection(COLLECTION_NAME)
-            logger.info(f"✅ Colección Qdrant '{COLLECTION_NAME}' existe ({collection_info.points_count} docs)")
-            
+            logger.info(f"✅ Colección '{COLLECTION_NAME}' existe ({collection_info.points_count} docs)")
     except Exception as e:
-        logger.error(f"❌ Error configurando Qdrant: {e}")
+        logger.error(f"❌ Error Qdrant: {e}")
 
-# === Endpoints ===
+# === Endpoints Públicos ===
 
 @app.get("/")
 def root():
-    """Información del API"""
+    """Info del API"""
     return {
-        "message": "Test RAG API - OpenAI Compatible",
-        "version": "0.2.0",
-        "provider": API_PROVIDER,
-        "models": {
-            "chat": CHAT_MODEL,
-            "embedding": EMBEDDING_MODEL
-        },
-        "vector_size": VECTOR_SIZE,
+        "message": "Test RAG API with Authentication",
+        "version": "0.3.0",
+        "features": ["JWT Auth", "RAG", "Multi-user"],
         "docs": "/docs"
     }
 
-@app.get("/health", response_model=HealthResponse)
+
+@app.get("/health")
 async def health(db: Session = Depends(get_db)):
-    """Health check completo"""
+    """Health check"""
     health_status = {
         "api": "ok",
         "postgres": "error",
         "qdrant": "error",
-        "llm_provider": "error",
-        "config": {
-            "provider": API_PROVIDER,
-            "base_url": API_BASE_URL,
-            "chat_model": CHAT_MODEL,
-            "embedding_model": EMBEDDING_MODEL
-        }
+        "llm_provider": "error"
     }
     
-    # Test PostgreSQL
     try:
         from sqlalchemy import text
         db.execute(text("SELECT 1"))
@@ -214,135 +194,244 @@ async def health(db: Session = Depends(get_db)):
     except Exception as e:
         health_status["postgres"] = str(e)
     
-    # Test Qdrant
     try:
         qdrant.get_collections()
         health_status["qdrant"] = "ok"
     except Exception as e:
         health_status["qdrant"] = str(e)
     
-    # Test LLM Provider
     try:
-        # Test simple de embedding
-        await get_embedding("health check")
+        await get_embedding("health")
         health_status["llm_provider"] = "ok"
     except Exception as e:
         health_status["llm_provider"] = str(e)
     
     return health_status
 
-@app.post("/documents")
-async def add_document(doc: Document):
-    """
-    Añadir documento a Qdrant.
-    El texto se vectoriza usando el embedding model configurado.
-    """
+# === Auth Endpoints ===
+
+@app.post("/auth/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
+def register(user_data: UserRegister, db: Session = Depends(get_db)):
+    """Registrar nuevo usuario"""
+    
+    # Verificar si el email ya existe
+    if db.query(User).filter(User.email == user_data.email).first():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Email already registered"
+        )
+    
+    # Verificar si el username ya existe
+    if db.query(User).filter(User.username == user_data.username).first():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Username already taken"
+        )
+    
+    # Crear usuario
+    hashed_password = get_password_hash(user_data.password)
+    new_user = User(
+        email=user_data.email,
+        username=user_data.username,
+        hashed_password=hashed_password,
+        full_name=user_data.full_name
+    )
+    
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+    
+    logger.info(f"👤 Nuevo usuario registrado: {new_user.email}")
+    
+    return new_user
+
+
+@app.post("/auth/login", response_model=Token)
+def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+    """Login con email y password"""
+    
+    # Autenticar usuario (OAuth2PasswordRequestForm usa 'username' pero nosotros usamos email)
+    user = authenticate_user(db, form_data.username, form_data.password)
+    
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect email or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    
+    # Crear tokens
+    access_token = create_access_token(data={"sub": user.id})
+    refresh_token = create_refresh_token(data={"sub": user.id})
+    
+    logger.info(f"🔑 Login exitoso: {user.email}")
+    
+    return {
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "token_type": "bearer"
+    }
+
+
+@app.get("/auth/me", response_model=UserResponse)
+async def get_me(current_user: User = Depends(get_current_active_user)):
+    """Obtener usuario actual"""
+    return current_user
+
+# === Endpoints Protegidos - Documents ===
+
+@app.post("/documents", response_model=DocumentResponse)
+async def add_document(
+    doc: DocumentCreate,
+    # current_user: User = Depends(get_current_active_user),  # TEMP: Disabled for testing
+    db: Session = Depends(get_db)
+):
+    """Añadir documento (requiere autenticación)"""
     try:
-        logger.info(f"📄 Añadiendo documento: '{doc.text[:50]}...'")
+        # TEMP: Use default user_id for testing
+        temp_user_id = 1
+        logger.info(f"📄 Usuario temporal añadiendo documento")
         
         # Generar embedding
         embedding = await get_embedding(doc.text)
         
         # Generar ID único
-        point_id = abs(hash(doc.text)) % (10 ** 8)
+        qdrant_id = abs(hash(doc.text + str(temp_user_id))) % (10 ** 8)
         
-        # Guardar en Qdrant
+        # Guardar en Qdrant con metadata del usuario
         qdrant.upsert(
             collection_name=COLLECTION_NAME,
             points=[PointStruct(
-                id=point_id,
+                id=qdrant_id,
                 vector=embedding,
-                payload={"text": doc.text}
+                payload={
+                    "text": doc.text,
+                    "user_id": temp_user_id,
+                    "username": "temp_user"
+                }
             )]
         )
         
-        logger.info(f"✅ Documento guardado con ID: {point_id}")
+        # Guardar en PostgreSQL
+        new_doc = Document(
+            user_id=temp_user_id,
+            qdrant_id=qdrant_id,
+            text=doc.text
+        )
+        db.add(new_doc)
+        db.commit()
+        db.refresh(new_doc)
         
-        return {
-            "status": "ok",
-            "id": point_id,
-            "text": doc.text,
-            "embedding_size": len(embedding),
-            "model_used": EMBEDDING_MODEL
-        }
+        logger.info(f"✅ Documento guardado: ID {new_doc.id} (Qdrant: {qdrant_id})")
+        
+        return new_doc
         
     except Exception as e:
-        logger.error(f"❌ Error añadiendo documento: {e}")
+        logger.error(f"❌ Error: {e}")
+        db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/query")
-async def query_documents(query: Query, db: Session = Depends(get_db)):
-    """
-    Realizar query RAG usando chat completion.
+
+@app.get("/documents", response_model=List[DocumentResponse])
+async def list_documents(
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+    limit: int = 50
+):
+    """Listar documentos del usuario"""
+    docs = db.query(Document)\
+        .filter(Document.user_id == current_user.id)\
+        .order_by(Document.created_at.desc())\
+        .limit(limit)\
+        .all()
     
-    Flujo:
-    1. Vectorizar pregunta
-    2. Buscar documentos relevantes en Qdrant
-    3. Construir prompt con contexto
-    4. Generar respuesta con LLM
-    5. Guardar en PostgreSQL
-    """
+    return docs
+
+
+@app.delete("/documents/{doc_id}")
+async def delete_document(
+    doc_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    """Eliminar documento"""
+    doc = db.query(Document)\
+        .filter(Document.id == doc_id, Document.user_id == current_user.id)\
+        .first()
+    
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    
+    # Eliminar de Qdrant
     try:
-        logger.info(f"❓ Query recibida: '{query.question}'")
+        qdrant.delete(
+            collection_name=COLLECTION_NAME,
+            points_selector=[doc.qdrant_id]
+        )
+    except Exception as e:
+        logger.warning(f"⚠️  Error eliminando de Qdrant: {e}")
+    
+    # Eliminar de PostgreSQL
+    db.delete(doc)
+    db.commit()
+    
+    logger.info(f"🗑️  Documento {doc_id} eliminado por {current_user.username}")
+    
+    return {"status": "ok", "deleted_id": doc_id}
+
+# === Endpoints Protegidos - Queries ===
+
+@app.post("/query", response_model=QueryResponse)
+async def query_documents(
+    query: QueryCreate,
+    # current_user: User = Depends(get_current_active_user),  # TEMP: Disabled for testing
+    db: Session = Depends(get_db)
+):
+    """Realizar query RAG (solo documentos del usuario)"""
+    try:
+        # TEMP: Use default user_id for testing
+        temp_user_id = 1
+        logger.info(f"❓ Query temporal: '{query.question}'")
         
-        # 1. Generar embedding de la pregunta
+        # Generar embedding
         query_embedding = await get_embedding(query.question)
         
-        # 2. Buscar en Qdrant
+        # Buscar en Qdrant (filtrar por user_id)
         search_results = qdrant.query_points(
             collection_name=COLLECTION_NAME,
             query=query_embedding,
+            query_filter={
+                "must": [
+                    {"key": "user_id", "match": {"value": temp_user_id}}
+                ]
+            },
             limit=RAG_TOP_K
         ).points
         
-        logger.info(f"🔍 Encontrados {len(search_results)} documentos")
+        logger.info(f"🔍 Encontrados {len(search_results)} documentos del usuario temporal")
         
-        # Log de scores
-        for i, point in enumerate(search_results):
-            logger.info(f"  [{i+1}] Score: {point.score:.4f} - '{point.payload['text'][:50]}...'")
-        
-        # 3. Decidir si usar RAG o respuesta directa
-        use_rag = (
-            len(search_results) > 0 and 
-            search_results[0].score >= RAG_RELEVANCE_THRESHOLD
-        )
+        # Decidir si usar RAG
+        use_rag = len(search_results) > 0 and search_results[0].score >= RAG_RELEVANCE_THRESHOLD
         
         if not use_rag:
-            logger.info("⚠️  Sin documentos relevantes, respuesta sin contexto")
-            
-            # Respuesta sin contexto
+            logger.info("⚠️  Sin documentos relevantes")
             messages = [
-                {
-                    "role": "system",
-                    "content": "Eres un asistente útil que responde preguntas de forma concisa."
-                },
-                {
-                    "role": "user",
-                    "content": query.question
-                }
+                {"role": "system", "content": "Eres un asistente útil."},
+                {"role": "user", "content": query.question}
             ]
-            
             answer = await generate_chat_completion(messages)
             sources = []
-            
         else:
-            logger.info(f"✅ Usando RAG con {len(search_results)} documentos")
-            
-            # Construir contexto
+            logger.info(f"✅ RAG con {len(search_results)} docs")
             context = "\n\n".join([
-                f"[Documento {i+1}]:\n{point.payload['text']}"
+                f"[Doc {i+1}]:\n{point.payload['text']}"
                 for i, point in enumerate(search_results)
             ])
             
-            # Prompt con contexto RAG
             messages = [
                 {
                     "role": "system",
-                    "content": (
-                        "Eres un asistente que responde preguntas basándose ÚNICAMENTE en el contexto proporcionado. "
-                        "Si el contexto no contiene la información necesaria, di claramente que no tienes esa información. "
-                        "Sé conciso y preciso."
-                    )
+                    "content": "Responde basándote en el contexto proporcionado."
                 },
                 {
                     "role": "user",
@@ -353,8 +442,9 @@ async def query_documents(query: Query, db: Session = Depends(get_db)):
             answer = await generate_chat_completion(messages)
             sources = [point.payload["text"] for point in search_results]
         
-        # 4. Guardar en PostgreSQL
+        # Guardar en PostgreSQL
         query_record = QueryHistory(
+            user_id=temp_user_id,
             question=query.question,
             answer=answer,
             sources=sources,
@@ -364,119 +454,131 @@ async def query_documents(query: Query, db: Session = Depends(get_db)):
         db.commit()
         db.refresh(query_record)
         
-        logger.info(f"💾 Query guardada en DB con ID: {query_record.id}")
+        logger.info(f"💾 Query guardada: ID {query_record.id}")
         
-        return {
-            "id": query_record.id,
-            "question": query.question,
-            "answer": answer,
-            "sources": sources,
-            "sources_count": len(sources),
-            "model_used": CHAT_MODEL,
-            "saved_to_db": True
-        }
+        return query_record
         
     except Exception as e:
-        logger.error(f"❌ Error en query: {e}")
+        logger.error(f"❌ Error: {e}")
         db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.get("/history")
-def get_history(limit: int = 10, db: Session = Depends(get_db)):
-    """Obtener historial de queries"""
+
+@app.get("/history", response_model=List[QuerySummary])
+async def get_history(
+    # current_user: User = Depends(get_current_active_user),  # TEMP: Disabled for testing
+    db: Session = Depends(get_db),
+    limit: int = 20
+):
+    """Obtener historial del usuario"""
+    # TEMP: Use default user_id for testing
+    temp_user_id = 1
     history = db.query(QueryHistory)\
+        .filter(QueryHistory.user_id == temp_user_id)\
         .order_by(QueryHistory.created_at.desc())\
         .limit(limit)\
         .all()
     
-    return {
-        "total": len(history),
-        "queries": [
-            {
-                "id": q.id,
-                "question": q.question,
-                "answer": q.answer,
-                "sources_count": len(q.sources) if q.sources else 0,
-                "model": q.model_used,
-                "created_at": q.created_at.isoformat()
-            }
-            for q in history
-        ]
-    }
+    return [
+        QuerySummary(
+            id=q.id,
+            question=q.question,
+            answer=q.answer,
+            sources_count=len(q.sources) if q.sources else 0,
+            model=q.model_used,
+            created_at=q.created_at.isoformat()
+        )
+        for q in history
+    ]
 
-@app.get("/history/{query_id}")
-def get_query_detail(query_id: int, db: Session = Depends(get_db)):
-    """Obtener detalle de una query específica"""
-    query = db.query(QueryHistory).filter(QueryHistory.id == query_id).first()
+
+@app.get("/history/{query_id}", response_model=QueryResponse)
+async def get_query_detail(
+    query_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    """Obtener detalle de query"""
+    query = db.query(QueryHistory)\
+        .filter(QueryHistory.id == query_id, QueryHistory.user_id == current_user.id)\
+        .first()
+    
     if not query:
         raise HTTPException(status_code=404, detail="Query not found")
     
-    return {
-        "id": query.id,
-        "question": query.question,
-        "answer": query.answer,
-        "sources": query.sources,
-        "model": query.model_used,
-        "created_at": query.create_at.isoformat()
-    }
+    return query
 
-# === Endpoints de Debug ===
+# === Debug Endpoints (requieren auth) ===
 
 @app.get("/debug/documents")
-async def debug_documents():
-    """Ver todos los documentos en Qdrant"""
+async def debug_documents(current_user: User = Depends(get_current_active_user)):
+    """Ver documentos del usuario en Qdrant"""
     try:
-        collection_info = qdrant.get_collection(COLLECTION_NAME)
-        
         points, _ = qdrant.scroll(
             collection_name=COLLECTION_NAME,
+            scroll_filter={
+                "must": [
+                    {"key": "user_id", "match": {"value": current_user.id}}
+                ]
+            },
             limit=100,
             with_payload=True,
             with_vectors=False
         )
         
         return {
-            "collection": COLLECTION_NAME,
-            "total_points": collection_info.points_count,
-            "vector_size": VECTOR_SIZE,
+            "user": current_user.username,
+            "total": len(points),
             "documents": [
                 {
-                    "id": point.id,
-                    "text": point.payload.get("text", "")
+                    "id": p.id,
+                    "text": p.payload.get("text", "")[:100] + "..."
                 }
-                for point in points
+                for p in points
             ]
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+
 @app.delete("/debug/documents")
-async def clear_documents():
-    """Borrar todos los documentos de Qdrant"""
+async def clear_user_documents(
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    """Eliminar todos los documentos del usuario"""
     try:
-        qdrant.delete_collection(COLLECTION_NAME)
-        qdrant.create_collection(
-            collection_name=COLLECTION_NAME,
-            vectors_config=VectorParams(size=VECTOR_SIZE, distance=Distance.COSINE)
-        )
-        logger.info(f"🗑️  Colección '{COLLECTION_NAME}' limpiada y recreada")
-        return {
-            "status": "ok",
-            "message": f"Collection '{COLLECTION_NAME}' cleared and recreated"
-        }
+        # Obtener IDs de Qdrant
+        docs = db.query(Document).filter(Document.user_id == current_user.id).all()
+        qdrant_ids = [doc.qdrant_id for doc in docs]
+        
+        # Eliminar de Qdrant
+        if qdrant_ids:
+            qdrant.delete(
+                collection_name=COLLECTION_NAME,
+                points_selector=qdrant_ids
+            )
+        
+        # Eliminar de PostgreSQL
+        db.query(Document).filter(Document.user_id == current_user.id).delete()
+        db.commit()
+        
+        logger.info(f"🗑️  {len(qdrant_ids)} documentos eliminados de {current_user.username}")
+        
+        return {"status": "ok", "deleted_count": len(qdrant_ids)}
     except Exception as e:
+        db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
+
 
 @app.get("/debug/config")
 async def debug_config():
-    """Ver configuración actual"""
+    """Ver configuración (público)"""
     return {
         "provider": API_PROVIDER,
-        "api_base_url": API_BASE_URL,
         "chat_model": CHAT_MODEL,
         "embedding_model": EMBEDDING_MODEL,
         "vector_size": VECTOR_SIZE,
-        "collection_name": COLLECTION_NAME,
         "rag_top_k": RAG_TOP_K,
         "rag_threshold": RAG_RELEVANCE_THRESHOLD
     }

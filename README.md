@@ -4,8 +4,60 @@ Sistema de **Retrieval-Augmented Generation (RAG)** completo construido con Fast
 
 ---
 
+## 🚀 Quick Start - How to Run
+
+### Option 1: Run Backend Locally (Using Docker Databases)
+
+**Prerequisites:** Docker running with `dev-postgres` and `dev-qdrant` containers, Ollama installed on host.
+
+```bash
+# Navigate to backend directory
+cd /mnt/c/dev/workspace/ia/test-rag-api
+
+# Install dependencies
+uv sync
+
+# Configure environment (use localhost for databases)
+cp .env.template .env
+# Edit .env: POSTGRES_HOST=localhost, QDRANT_HOST=localhost
+
+# Run the API
+uv run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+```
+
+**Access:** http://localhost:8000  
+**Swagger Docs:** http://localhost:8000/docs
+
+### Option 2: Run Backend Fully Dockerized
+
+**Prerequisites:** Docker Desktop running.
+
+```bash
+# Navigate to backend directory
+cd /mnt/c/dev/workspace/ia/test-rag-api
+
+# if we have made changes in the code to create a new image of Dockerfile
+docker compose -f docker-compose.full.yml up -d --build
+# Start all services (API + PostgreSQL + Qdrant)
+docker compose -f docker-compose.full.yml up -d
+
+# View logs
+docker compose -f docker-compose.full.yml logs -f api
+
+# Stop services
+docker compose -f docker-compose.full.yml down
+```
+
+**Access:** http://localhost:8000  
+**Swagger Docs:** http://localhost:8000/docs
+
+**Note:** Ollama runs on the host (port 11434) to leverage GPU acceleration.
+
+---
+
 ## 📑 Tabla de Contenidos
 
+- [Quick Start - How to Run](#🚀-quick-start---how-to-run)
 - [Proyectos](#📦-proyectos)
 - [Arquitectura](#️🏗️-arquitectura)
 - [Tecnologías](#🚀-tecnologías)
