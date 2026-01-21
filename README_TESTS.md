@@ -1,0 +1,99 @@
+# 🧪 Testing Guide
+
+## Running Tests
+
+### Run all tests
+```bash
+uv run pytest
+```
+
+### Run with coverage
+```bash
+uv run pytest --cov=app --cov-report=html
+```
+
+### Run specific test file
+```bash
+uv run pytest tests/test_auth.py
+```
+
+### Run specific test
+```bash
+uv run pytest tests/test_auth.py::TestAuthEndpoints::test_register_success
+```
+
+### Run tests in parallel (faster)
+```bash
+uv run pytest -n auto
+```
+
+## Test Coverage
+
+View coverage report:
+```bash
+uv run pytest --cov=app --cov-report=html
+open htmlcov/index.html
+```
+
+## Test Structure
+
+```
+tests/
+├── conftest.py          # Fixtures and test configuration
+├── test_auth.py         # Authentication tests
+├── test_documents.py    # Document endpoint tests
+├── test_query.py        # Query/RAG tests
+└── test_health.py       # Health check tests
+```
+
+## Key Fixtures
+
+- `client` - TestClient for making requests
+- `db_session` - Test database session (SQLite in-memory)
+- `test_user` - Pre-created test user
+- `auth_headers` - Authentication headers with valid token
+- `mock_ollama_embedding` - Mock Ollama embedding generation
+- `mock_ollama_chat` - Mock Ollama chat completion
+- `mock_qdrant` - Mock Qdrant vector database
+
+## What's Tested
+
+### Authentication (test_auth.py)
+- ✅ User registration (success, duplicates, validation)
+- ✅ User login (success, wrong password, nonexistent user)
+- ✅ Get current user (with/without token)
+- ✅ Token validation
+
+### Documents (test_documents.py)
+- ✅ Add document (success, no auth, validation)
+- ✅ List documents
+- ✅ Delete document (success, not found, no auth)
+
+### Queries (test_query.py)
+- ✅ Query with RAG (success, no auth, validation)
+- ✅ Get history (with limit, no auth)
+- ✅ Get query detail (success, not found)
+
+### Health (test_health.py)
+- ✅ API info endpoint
+- ✅ Health check endpoint
+
+## CI/CD Integration
+
+Add to GitHub Actions workflow:
+
+```yaml
+- name: Run tests
+  run: |
+    uv run pytest --cov=app --cov-report=xml
+    
+- name: Upload coverage
+  uses: codecov/codecov-action@v3
+```
+
+## Notes
+
+- Tests use SQLite in-memory database (fast, isolated)
+- External services (Ollama, Qdrant) are mocked
+- Each test runs in isolation with fresh database
+- Authentication uses real JWT tokens for accuracy

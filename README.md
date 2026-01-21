@@ -53,11 +53,32 @@ docker compose -f docker-compose.full.yml down
 
 **Note:** Ollama runs on the host (port 11434) to leverage GPU acceleration.
 
+### 🧪 Run Tests
+
+**Prerequisites:** Backend dependencies installed (`uv sync`).
+
+```bash
+# Navigate to backend directory
+cd /mnt/c/dev/workspace/ia/test-rag-api
+
+# Run all tests
+uv run pytest -v
+
+# Run specific test file
+uv run pytest tests/test_auth.py -v
+```
+
+**30 tests** covering authentication, documents, queries, and health endpoints.  
+📖 **Full testing guide:** See [README_TESTS.md](./README_TESTS.md)
+
 ---
 
 ## 📑 Tabla de Contenidos
 
 - [Quick Start - How to Run](#🚀-quick-start---how-to-run)
+  - [Run Backend Locally](#option-1-run-backend-locally-using-docker-databases)
+  - [Run Backend Dockerized](#option-2-run-backend-fully-dockerized)
+  - [Run Tests](#🧪-run-tests)
 - [Proyectos](#📦-proyectos)
 - [Arquitectura](#️🏗️-arquitectura)
 - [Tecnologías](#🚀-tecnologías)
@@ -76,6 +97,8 @@ docker compose -f docker-compose.full.yml down
 - [Docker](#🐳-docker)
 - [Workflow RAG](#🎯-workflow-rag)
 - [Testing](#🧪-testing)
+  - [Unit Tests](#unit-tests)
+  - [Integration Testing](#integration-testing-manual)
 - [Variables de Entorno](#📝-variables-de-entorno)
 - [Roadmap](#🚧-roadmap)
 - [Licencia](#📄-licencia)
@@ -517,7 +540,25 @@ docker exec test-rag-postgres pg_dump -U dev test_rag > backup.sql
 
 ## 🧪 Testing
 
-### Test completo del flujo
+### Unit Tests
+
+The project includes comprehensive unit tests (30 tests) covering:
+- Authentication (registration, login, JWT validation)
+- Document endpoints (add, list, delete)
+- Query/RAG functionality
+- Health checks
+
+```bash
+# Run all tests
+uv run pytest -v
+
+# Run with coverage
+uv run pytest tests/ -v
+```
+
+📖 **Full testing documentation:** [README_TESTS.md](./README_TESTS.md)
+
+### Integration Testing (Manual)
 
 ```bash
 # 1. Verificar salud del sistema
