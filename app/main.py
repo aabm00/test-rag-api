@@ -125,29 +125,6 @@ async def startup():
     Base.metadata.create_all(bind=engine)
     logger.info("✅ Tablas PostgreSQL creadas/verificadas")
     
-    # TEMP: Crear usuario de prueba si no existe
-    from app.database import SessionLocal
-    db = SessionLocal()
-    try:
-        temp_user = db.query(User).filter(User.id == 1).first()
-        if not temp_user:
-            temp_user = User(
-                id=1,
-                email="temp@test.com",
-                username="temp_user",
-                hashed_password=get_password_hash("temp123"),
-                full_name="Temporary Test User",
-                is_active=True
-            )
-            db.add(temp_user)
-            db.commit()
-            logger.info("✅ Usuario temporal creado para testing (ID: 1)")
-    except Exception as e:
-        logger.warning(f"⚠️ Usuario temporal: {e}")
-        db.rollback()
-    finally:
-        db.close()
-    
     try:
         collections = qdrant.get_collections().collections
         collection_exists = any(col.name == COLLECTION_NAME for col in collections)
@@ -260,9 +237,9 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
             headers={"WWW-Authenticate": "Bearer"},
         )
     
-    # Crear tokens
-    access_token = create_access_token(data={"sub": user.id})
-    refresh_token = create_refresh_token(data={"sub": user.id})
+    # Crear tokens (sub must be string for JWT)
+    access_token = create_access_token(data={"sub": str(user.id)})
+    refresh_token = create_refresh_token(data={"sub": str(user.id)})
     
     logger.info(f"🔑 Login exitoso: {user.email}")
     
@@ -283,20 +260,18 @@ async def get_me(current_user: User = Depends(get_current_active_user)):
 @app.post("/documents", response_model=DocumentResponse)
 async def add_document(
     doc: DocumentCreate,
-    # current_user: User = Depends(get_current_active_user),  # TEMP: Disabled for testing
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
 ):
     """Añadir documento (requiere autenticación)"""
     try:
-        # TEMP: Use default user_id for testing
-        temp_user_id = 1
-        logger.info(f"📄 Usuario temporal añadiendo documento")
+        logger.info(f"📄 Usuario {current_user.username} añadiendo documento")
         
         # Generar embedding
         embedding = await get_embedding(doc.text)
         
         # Generar ID único
-        qdrant_id = abs(hash(doc.text + str(temp_user_id))) % (10 ** 8)
+        qdrant_id = abs(hash(doc.text + str(current_user.id))) % (10 ** 8)
         
         # Guardar en Qdrant con metadata del usuario
         qdrant.upsert(
@@ -306,15 +281,15 @@ async def add_document(
                 vector=embedding,
                 payload={
                     "text": doc.text,
-                    "user_id": temp_user_id,
-                    "username": "temp_user"
+                    "user_id": current_user.id,
+                    "username": current_user.username
                 }
             )]
         )
         
         # Guardar en PostgreSQL
         new_doc = Document(
-            user_id=temp_user_id,
+            user_id=current_user.id,
             qdrant_id=qdrant_id,
             text=doc.text
         )
@@ -384,14 +359,12 @@ async def delete_document(
 @app.post("/query", response_model=QueryResponse)
 async def query_documents(
     query: QueryCreate,
-    # current_user: User = Depends(get_current_active_user),  # TEMP: Disabled for testing
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
 ):
     """Realizar query RAG (solo documentos del usuario)"""
     try:
-        # TEMP: Use default user_id for testing
-        temp_user_id = 1
-        logger.info(f"❓ Query temporal: '{query.question}'")
+        logger.info(f"❓ Query de {current_user.username}: '{query.question}'")
         
         # Generar embedding
         query_embedding = await get_embedding(query.question)
@@ -402,13 +375,13 @@ async def query_documents(
             query=query_embedding,
             query_filter={
                 "must": [
-                    {"key": "user_id", "match": {"value": temp_user_id}}
+                    {"key": "user_id", "match": {"value": current_user.id}}
                 ]
             },
             limit=RAG_TOP_K
         ).points
         
-        logger.info(f"🔍 Encontrados {len(search_results)} documentos del usuario temporal")
+        logger.info(f"🔍 Encontrados {len(search_results)} documentos del usuario")
         
         # Decidir si usar RAG
         use_rag = len(search_results) > 0 and search_results[0].score >= RAG_RELEVANCE_THRESHOLD
@@ -444,7 +417,7 @@ async def query_documents(
         
         # Guardar en PostgreSQL
         query_record = QueryHistory(
-            user_id=temp_user_id,
+            user_id=current_user.id,
             question=query.question,
             answer=answer,
             sources=sources,
@@ -466,15 +439,13 @@ async def query_documents(
 
 @app.get("/history", response_model=List[QuerySummary])
 async def get_history(
-    # current_user: User = Depends(get_current_active_user),  # TEMP: Disabled for testing
+    current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
     limit: int = 20
 ):
     """Obtener historial del usuario"""
-    # TEMP: Use default user_id for testing
-    temp_user_id = 1
     history = db.query(QueryHistory)\
-        .filter(QueryHistory.user_id == temp_user_id)\
+        .filter(QueryHistory.user_id == current_user.id)\
         .order_by(QueryHistory.created_at.desc())\
         .limit(limit)\
         .all()

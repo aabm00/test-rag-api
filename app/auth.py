@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from jose import JWTError, jwt
 from passlib.context import CryptContext
@@ -6,6 +6,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 import os
+import time
 
 from app.database import get_db
 from app.models import User
@@ -38,11 +39,11 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     to_encode = data.copy()
     
     if expires_delta:
-        expire = datetime.utcnow() + expires_delta
+        expire_seconds = int(time.time()) + int(expires_delta.total_seconds())
     else:
-        expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+        expire_seconds = int(time.time()) + (ACCESS_TOKEN_EXPIRE_MINUTES * 60)
     
-    to_encode.update({"exp": expire, "type": "access"})
+    to_encode.update({"exp": expire_seconds, "type": "access"})
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     
     return encoded_jwt
@@ -51,8 +52,8 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
 def create_refresh_token(data: dict) -> str:
     """Crear JWT refresh token (dura más tiempo)"""
     to_encode = data.copy()
-    expire = datetime.utcnow() + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
-    to_encode.update({"exp": expire, "type": "refresh"})
+    expire_seconds = int(time.time()) + (REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60)
+    to_encode.update({"exp": expire_seconds, "type": "refresh"})
     
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
@@ -60,10 +61,16 @@ def create_refresh_token(data: dict) -> str:
 
 def decode_token(token: str) -> dict:
     """Decodificar y validar token"""
+    import logging
+    logger = logging.getLogger(__name__)
+    
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        logger.info(f"✅ Token decoded successfully: {payload}")
         return payload
-    except JWTError:
+    except JWTError as e:
+        logger.error(f"❌ JWT decode error: {type(e).__name__}: {str(e)}")
+        logger.error(f"❌ SECRET_KEY (first 10 chars): {SECRET_KEY[:10]}...")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Could not validate credentials",
@@ -79,6 +86,9 @@ async def get_current_user(
     Dependency para obtener el usuario actual desde el token.
     Usar en endpoints protegidos: current_user: User = Depends(get_current_user)
     """
+    import logging
+    logger = logging.getLogger(__name__)
+    
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
@@ -86,12 +96,19 @@ async def get_current_user(
     )
     
     try:
+        logger.info(f"🔑 Validando token: {token[:20]}...")
         payload = decode_token(token)
-        user_id: int = payload.get("sub")
+        logger.info(f"✅ Token decodificado: user_id={payload.get('sub')}, type={payload.get('type')}")
+        
+        user_id_str: str = payload.get("sub")
         token_type: str = payload.get("type")
         
-        if user_id is None or token_type != "access":
+        if user_id_str is None or token_type != "access":
+            logger.error(f"❌ Token inválido: user_id={user_id_str}, type={token_type}")
             raise credentials_exception
+        
+        # Convert sub from string back to int
+        user_id = int(user_id_str)
             
     except JWTError:
         raise credentials_exception
